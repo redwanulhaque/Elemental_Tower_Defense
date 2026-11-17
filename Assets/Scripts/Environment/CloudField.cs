@@ -44,8 +44,20 @@ public class CloudField : MonoBehaviour
     private float[] heights;
     private float[] phases;
 
+    // The camera's starting view. Clouds are kept inside that view, not the live one: otherwise zooming in
+    // drags every off-screen cloud right up to the lens, where it fills the screen.
+    private bool hasStartView;
+    private Matrix4x4 startViewMatrix;
+
     private void Start()
     {
+        var startCam = viewCamera != null ? viewCamera : Camera.main;
+        if (startCam != null)
+        {
+            startViewMatrix = startCam.worldToCameraMatrix;
+            hasStartView = true;
+        }
+
         // The spawner fills in its waypoints in Awake, so read the path here.
         var spawner = FindAnyObjectByType<WaveSpawner>();
         if (spawner != null)
@@ -84,7 +96,7 @@ public class CloudField : MonoBehaviour
     {
         if (clouds == null)
             return;
-        var cam = keepOnScreen ? (viewCamera != null ? viewCamera : Camera.main) : null;
+        var cam = keepOnScreen && hasStartView ? (viewCamera != null ? viewCamera : Camera.main) : null;
         float follow = 1f - Mathf.Exp(-3f * Time.deltaTime);
 
         for (int i = 0; i < clouds.Length; i++)
@@ -165,17 +177,25 @@ public class CloudField : MonoBehaviour
         }
     }
 
-    // Pulls 'p' back inside the screen edges if it has strayed outside.
+    // Pulls 'p' back inside the screen edges of the starting view if it has strayed outside.
+    // Uses the camera's current lens (so window resizes still count) but its starting position and angle.
     private void ClampToView(Camera cam, ref Vector3 p)
     {
-        var vp = cam.WorldToViewportPoint(p);
-        if (vp.z <= 0f)
+        var viewProj = cam.projectionMatrix * startViewMatrix;
+        var clip = viewProj * new Vector4(p.x, p.y, p.z, 1f);
+        if (clip.w <= 0f)
             return;
+        float vx = clip.x / clip.w * 0.5f + 0.5f, vy = clip.y / clip.w * 0.5f + 0.5f;
         float minX = edgeLeft, maxX = 1f - edgeRight, minY = edgeBottom, maxY = 1f - edgeTop;
-        if (vp.x >= minX && vp.x <= maxX && vp.y >= minY && vp.y <= maxY)
+        if (vx >= minX && vx <= maxX && vy >= minY && vy <= maxY)
             return;
 
-        var ray = cam.ViewportPointToRay(new Vector3(Mathf.Clamp(vp.x, minX, maxX), Mathf.Clamp(vp.y, minY, maxY), 0f));
+        // Ray through the clamped screen point, from the starting camera.
+        float nx = Mathf.Clamp(vx, minX, maxX) * 2f - 1f, ny = Mathf.Clamp(vy, minY, maxY) * 2f - 1f;
+        var inv = viewProj.inverse;
+        var near = inv.MultiplyPoint(new Vector3(nx, ny, -1f));
+        var far = inv.MultiplyPoint(new Vector3(nx, ny, 1f));
+        var ray = new Ray(near, far - near);
         if (new Plane(Vector3.up, new Vector3(0f, p.y, 0f)).Raycast(ray, out float d))
             p = ray.GetPoint(d);
     }
